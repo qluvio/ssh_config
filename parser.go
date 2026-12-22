@@ -105,9 +105,30 @@ func (p *sshParser) parseKV() sshParserStateFn {
 		comment = tok.val
 	}
 	if strings.ToLower(key.val) == "match" {
-		// https://github.com/kevinburke/ssh_config/issues/6
-		p.raiseErrorf(val, "ssh_config: Match directive parsing is unsupported")
-		return nil
+		// Evaluating Match criteria is unsupported, see
+		// https://github.com/kevinburke/ssh_config/issues/6. The block is kept so
+		// that it round-trips through String(), but it never matches an alias.
+		// The exception is "Match all", which is the same as "Host *" and is
+		// often used to end a Match block.
+		criteria := strings.TrimRightFunc(val.val, unicode.IsSpace)
+		if criteria == "" {
+			p.raiseErrorf(val, "ssh_config: Match directive requires at least one criterion")
+			return nil
+		}
+		patterns := make([]*Pattern, 0)
+		if strings.EqualFold(criteria, "all") {
+			patterns = append(patterns, matchAll)
+		}
+		p.config.Hosts = append(p.config.Hosts, &Host{
+			Patterns:           patterns,
+			Nodes:              make([]Node, 0),
+			EOLComment:         comment,
+			spaceBeforeComment: val.val[len(criteria):],
+			hasEquals:          hasEquals,
+			matchCriteria:      criteria,
+			isMatch:            true,
+		})
+		return p.parseStart
 	}
 	if strings.ToLower(key.val) == "host" {
 		strPatterns := strings.Split(val.val, " ")
