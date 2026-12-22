@@ -1,2 +1,8 @@
+Match host dc.example.com user indexer # trailing comment
+    Port 2222
+
+Host test.test
+    Port 1234
+
 Match all
-	Port 4567
+    Port 4567

@@ -25,8 +25,9 @@
 //	// Write the cfg back to disk:
 //	fmt.Println(cfg.String())
 //
-// BUG: the Match directive is currently unsupported; parsing a config with
-// a Match directive will trigger an error.
+// BUG: Match criteria are not evaluated. A Match block is parsed and printed
+// back, but its keys are never returned for any alias. Only "Match all" applies,
+// like "Host *".
 package ssh_config
 
 import (
@@ -388,9 +389,6 @@ func (c *Config) Get(alias, key string) (string, error) {
 			case *KV:
 				// "keys are case insensitive" per the spec
 				lkey := strings.ToLower(t.Key)
-				if lkey == "match" {
-					panic("can't handle Match directives")
-				}
 				if lkey == lowerKey {
 					return t.Value, nil
 				}
@@ -423,9 +421,6 @@ func (c *Config) GetAll(alias, key string) ([]string, error) {
 			case *KV:
 				// "keys are case insensitive" per the spec
 				lkey := strings.ToLower(t.Key)
-				if lkey == "match" {
-					panic("can't handle Match directives")
-				}
 				if lkey == lowerKey {
 					all = append(all, t.Value)
 				}
@@ -552,6 +547,18 @@ type Host struct {
 	leadingSpace int // TODO: handle spaces vs tabs here.
 	// The file starts with an implicit "Host *" declaration.
 	implicit bool
+	// isMatch is true if this block was created by a Match directive.
+	isMatch bool
+	// matchCriteria holds the text after "Match", e.g. "host a.example user b".
+	matchCriteria string
+}
+
+// IsMatch reports whether h was declared by a Match directive rather than a Host
+// directive. Match criteria are not evaluated: such a block has no Patterns and
+// never matches an alias. "Match all" is the exception, with the single pattern
+// "*" like "Host *".
+func (h *Host) IsMatch() bool {
+	return h.isMatch
 }
 
 // Matches returns true if the Host matches for the given alias. For
@@ -583,16 +590,24 @@ func (h *Host) String() string {
 	//lint:ignore S1002 I prefer to write it this way
 	if h.implicit == false {
 		buf.WriteString(strings.Repeat(" ", int(h.leadingSpace)))
-		buf.WriteString("Host")
+		if h.isMatch {
+			buf.WriteString("Match")
+		} else {
+			buf.WriteString("Host")
+		}
 		if h.hasEquals {
 			buf.WriteString(" = ")
 		} else {
 			buf.WriteString(" ")
 		}
-		for i, pat := range h.Patterns {
-			buf.WriteString(pat.String())
-			if i < len(h.Patterns)-1 {
-				buf.WriteString(" ")
+		if h.isMatch {
+			buf.WriteString(h.matchCriteria)
+		} else {
+			for i, pat := range h.Patterns {
+				buf.WriteString(pat.String())
+				if i < len(h.Patterns)-1 {
+					buf.WriteString(" ")
+				}
 			}
 		}
 		buf.WriteString(h.spaceBeforeComment)

@@ -22,6 +22,7 @@ var files = []string{
 	"testdata/config1",
 	"testdata/config2",
 	"testdata/eol-comments",
+	"testdata/match-directive",
 }
 
 func TestDecode(t *testing.T) {
@@ -285,6 +286,36 @@ func TestInclude(t *testing.T) {
 	}
 }
 
+var includeMatchFile = []byte(`Match host kevinburke.ssh_config.test.example.com user indexer
+    Port 2222
+
+Host kevinburke.ssh_config.test.example.com
+    Port 4567
+`)
+
+func TestIncludeMatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping fs write in short mode")
+	}
+	testPath := filepath.Join(homedir(), ".ssh", "kevinburke-ssh-config-match-file")
+	err := os.WriteFile(testPath, includeMatchFile, 0644)
+	if err != nil {
+		t.Skipf("couldn't write SSH config file: %v", err.Error())
+	}
+	defer os.Remove(testPath)
+	us := &UserSettings{
+		userConfigFinder:   testConfigFinder("testdata/include"),
+		systemConfigFinder: nullConfigFinder,
+	}
+	val, err := us.GetStrict("kevinburke.ssh_config.test.example.com", "Port")
+	if err != nil {
+		t.Fatalf("expected an included Match block to parse, got %v", err)
+	}
+	if val != "4567" {
+		t.Errorf("expected to find Port=4567 past the Match block, got %q", val)
+	}
+}
+
 func TestIncludeSystem(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping fs write in short mode")
@@ -388,16 +419,53 @@ func TestMatches(t *testing.T) {
 	}
 }
 
-func TestMatchUnsupported(t *testing.T) {
+func TestMatchIgnored(t *testing.T) {
 	us := &UserSettings{
-		userConfigFinder: testConfigFinder("testdata/match-directive"),
+		userConfigFinder:   testConfigFinder("testdata/match-directive"),
+		systemConfigFinder: nullConfigFinder,
 	}
 
-	_, err := us.GetStrict("test.test", "Port")
-	if err == nil {
-		t.Fatal("expected Match directive to error, didn't")
+	// "Match host" is never evaluated, "Match all" applies to every alias.
+	tests := []struct {
+		alias string
+		want  string
+	}{
+		{"test.test", "1234"},
+		{"dc.example.com", "4567"},
+		{"other.example.com", "4567"},
 	}
-	if !strings.Contains(err.Error(), "ssh_config: Match directive parsing is unsupported") {
+	for _, tt := range tests {
+		val, err := us.GetStrict(tt.alias, "Port")
+		if err != nil {
+			t.Fatalf("GetStrict(%q): %v", tt.alias, err)
+		}
+		if val != tt.want {
+			t.Errorf("GetStrict(%q, Port): got %q, want %q", tt.alias, val, tt.want)
+		}
+	}
+
+	cfg, err := Decode(bytes.NewReader(loadFile(t, "testdata/match-directive")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matches []string
+	for _, h := range cfg.Hosts {
+		if h.IsMatch() {
+			matches = append(matches, h.matchCriteria)
+		}
+	}
+	want := []string{"host dc.example.com user indexer", "all"}
+	if strings.Join(matches, "|") != strings.Join(want, "|") {
+		t.Errorf("Match blocks: got %q, want %q", matches, want)
+	}
+}
+
+func TestMatchWithoutCriteria(t *testing.T) {
+	_, err := DecodeBytes([]byte("Match\n    Port 2222\n"))
+	if err == nil {
+		t.Fatal("expected a Match directive without criteria to error, didn't")
+	}
+	if !strings.Contains(err.Error(), "Match directive requires at least one criterion") {
 		t.Errorf("wrong error: %v", err)
 	}
 }
